@@ -1,7 +1,5 @@
 package io.github.dx.xmprint;
 
-import android.content.Context;
-import android.content.pm.PackageInfo;
 import android.util.Log;
 import io.github.libxposed.api.XposedModule;
 import java.util.HashSet;
@@ -11,27 +9,7 @@ final class RuntimeState {
     static final String TAG = "XmPrintTablet";
     private final XposedModule module;
     private final Set<String> reported = new HashSet<>();
-    private boolean verified;
-    private volatile boolean supported;
-
     RuntimeState(XposedModule module) { this.module = module; }
-
-    synchronized void verify(Context context) {
-        if (verified) return;
-        try {
-            PackageInfo info = context.getPackageManager().getPackageInfo(TargetProfile.PACKAGE, 0);
-            supported = info.getLongVersionCode() == TargetProfile.VERSION_CODE
-                    && TargetProfile.VERSION_NAME.equals(info.versionName);
-            verified = true;
-            info("profile", "package=com.mi.print process=com.mi.print version="
-                    + info.versionName + " code=" + info.getLongVersionCode()
-                    + " supported=" + supported);
-        } catch (Exception e) {
-            failure("profile", e);
-        }
-    }
-
-    boolean supported() { return supported; }
 
     void guard(String feature, Runnable action) {
         try { action.run(); }

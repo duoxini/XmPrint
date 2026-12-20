@@ -1,7 +1,6 @@
 package io.github.dx.xmprint;
 
 import android.app.Activity;
-import android.app.Application;
 import android.app.Instrumentation;
 import android.content.pm.ActivityInfo;
 import android.os.Bundle;
@@ -10,7 +9,9 @@ import android.widget.RadioGroup;
 import io.github.libxposed.api.XposedInterface.ExceptionMode;
 import io.github.libxposed.api.XposedInterface.HookHandle;
 import io.github.libxposed.api.XposedModule;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,6 +31,7 @@ final class HookInstaller {
         state.info("module", "loaded module=" + BuildConfig.VERSION_NAME + " framework=" + module.getFrameworkName()
                 + " version=" + module.getFrameworkVersion() + " api=" + module.getApiVersion());
         installOrientation();
+        PhotoLoadOptimizer.install(module, state, loader);
         installTaskForwarding(loader);
         installCleanHome(loader);
         installNavigation(loader);
@@ -39,26 +41,18 @@ final class HookInstaller {
     private void installOrientation() {
         state.guard("orientation-install", () -> {
             try {
-                Method application = Instrumentation.class.getDeclaredMethod(
-                        "callApplicationOnCreate", Application.class);
-                handles.add(module.hook(application).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                    state.guard("profile-early", () -> state.verify((Application) chain.getArg(0)));
-                    return chain.proceed();
-                }));
                 Method create = Instrumentation.class.getDeclaredMethod(
                         "callActivityOnCreate", Activity.class, Bundle.class);
                 handles.add(module.hook(create).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Activity activity = (Activity) chain.getArg(0);
                     state.guard("orientation-create", () -> {
-                        state.verify(activity);
-                        if (state.supported()
-                                && "com.hannto.functioncore.activity.FunctionActivity"
+                        if ("com.hannto.functioncore.activity.FunctionActivity"
                                 .equals(activity.getClass().getName())
                                 && HomeTaskNavigator.bind(activity)) {
                             state.info("home-task-bind", "activity="
                                     + Integer.toHexString(System.identityHashCode(activity)));
                         }
-                        if (state.supported() && TargetProfile.followsRotation(activity)) {
+                        if (TargetProfile.followsRotation(activity)) {
                             if (activity.getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_USER) {
                                 activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER);
                             }
@@ -73,7 +67,7 @@ final class HookInstaller {
                 Method orientation = Activity.class.getDeclaredMethod("setRequestedOrientation", int.class);
                 handles.add(module.hook(orientation).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Activity activity = (Activity) chain.getThisObject();
-                    if (state.supported() && TargetProfile.followsRotation(activity)) {
+                    if (TargetProfile.followsRotation(activity)) {
                         return chain.proceed(new Object[] {ActivityInfo.SCREEN_ORIENTATION_USER});
                     }
                     return chain.proceed();
@@ -81,7 +75,16 @@ final class HookInstaller {
                 Method resume = Instrumentation.class.getDeclaredMethod("callActivityOnResume", Activity.class);
                 handles.add(module.hook(resume).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Object result = chain.proceed();
-                    cleanMain((Activity) chain.getArg(0));
+                    Activity activity = (Activity) chain.getArg(0);
+                    cleanMain(activity);
+                    // Retry after attachment even when the host moves its fragment callbacks.
+                    if (TargetProfile.MAIN.equals(activity.getClass().getName())) {
+                        activity.getWindow().getDecorView().post(() -> state.guard("home-resume", () -> {
+                            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                                state.info("home-resume", "task-dashboard=" + applyTaskHome(activity));
+                            }
+                        }));
+                    }
                     return result;
                 }));
                 state.info("orientation-install", "success");
@@ -97,8 +100,7 @@ final class HookInstaller {
                 handles.add(module.hook(created).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Object result = chain.proceed();
                     View root = (View) chain.getArg(0);
-                    state.verify(root.getContext());
-                    if (state.supported()) state.guard("home-ui", () -> {
+                    state.guard("home-ui", () -> {
                         state.info("home-ui", "onViewCreated task-dashboard="
                                 + applyTaskHome(root));
                     });
@@ -114,9 +116,6 @@ final class HookInstaller {
                                 try {
                                     View root = (View) getView.invoke(chain.getThisObject());
                                     if (root != null) {
-                                        state.verify(root.getContext());
-                                    }
-                                    if (root != null && state.supported()) {
                                         state.info("home-visible", "task-dashboard="
                                                 + applyTaskHome(root));
                                     }
@@ -127,31 +126,55 @@ final class HookInstaller {
                             }
                             return result;
                         }));
+                state.info("home-install", "success");
+            } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+        });
+        state.guard("course-install", () -> {
+            try {
                 Class<?> learn = loader.loadClass("com.hannto.learn.web.HanntoLearnWeb");
-                Method load = learn.getDeclaredMethod("g", boolean.class);
-                if (load.getReturnType() != void.class) throw new NoSuchMethodException("learn loader type");
+                Field web = null;
+                for (Field field : learn.getDeclaredFields()) {
+                    if (field.getType() != android.webkit.WebView.class
+                            || Modifier.isStatic(field.getModifiers())) continue;
+                    if (web != null) throw new NoSuchFieldException("ambiguous WebView");
+                    web = field;
+                }
+                if (web == null) throw new NoSuchFieldException("course WebView");
+                final Field courseView = web;
+                courseView.setAccessible(true);
+                Method load = null;
+                for (Method candidate : learn.getDeclaredMethods()) {
+                    int flags = candidate.getModifiers();
+                    if (!Modifier.isPublic(flags) || Modifier.isStatic(flags)
+                            || candidate.isSynthetic() || candidate.getReturnType() != void.class
+                            || candidate.getParameterCount() != 1 || candidate.getParameterTypes()[0] != boolean.class) continue;
+                    if (load != null) throw new NoSuchMethodException("ambiguous course loader");
+                    load = candidate;
+                }
+                if (load == null) throw new NoSuchMethodException("course loader");
                 handles.add(module.hook(load).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                    if (state.supported()) {
+                    View view = (View) courseView.get(chain.getThisObject());
+                    if (view != null && view.getId() != 0 && view.getId() == view.getResources()
+                            .getIdentifier("web_view", "id", TargetProfile.PACKAGE)
+                            && TargetProfile.hasHomeResources(view.getResources())) {
                         state.once("course-load", "blocked homepage/resource course loader");
                         return null;
                     }
                     return chain.proceed();
                 }));
-                state.info("home-install", "success");
+                state.info("course-install", "success");
             } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
         });
     }
 
     private void installTaskForwarding(ClassLoader loader) {
-        state.guard("task-forward-install", () -> {
-            try {
-                String[] fragments = {
-                        "com.hannto.functioncore.fragment.DocumentFragment",
-                        "com.hannto.functioncore.fragment.PhotoFragment",
-                        "com.hannto.functioncore.fragment.PictureFragment",
-                        "com.hannto.functioncore.fragment.ScanFragment"
-                };
-                for (String fragmentName : fragments) {
+        for (String fragmentName : new String[] {
+                "com.hannto.functioncore.fragment.DocumentFragment",
+                "com.hannto.functioncore.fragment.PhotoFragment",
+                "com.hannto.functioncore.fragment.PictureFragment",
+                "com.hannto.functioncore.fragment.ScanFragment"}) {
+            state.guard("task-forward-install:" + fragmentName, () -> {
+                try {
                     Class<?> fragment = loader.loadClass(fragmentName);
                     Method created = fragment.getDeclaredMethod(
                             "onViewCreated", View.class, Bundle.class);
@@ -159,20 +182,18 @@ final class HookInstaller {
                             .intercept(chain -> {
                                 Object result = chain.proceed();
                                 View root = (View) chain.getArg(0);
-                                state.verify(root.getContext());
-                                if (state.supported()) state.guard("task-forward", () ->
+                                state.guard("task-forward", () ->
                                         HomeTaskNavigator.dispatch(fragmentName, root,
                                                 (marker, forwarded) -> state.info(
                                                         "home-task-" + marker,
                                                         "forwarded=" + forwarded)));
                                 return result;
                             }));
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException(e);
                 }
-                state.info("task-forward-install", "success");
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException(e);
-            }
-        });
+            });
+        }
     }
 
     private View.OnClickListener deepLink(String marker, String parentHomeId,
@@ -209,7 +230,6 @@ final class HookInstaller {
     }
 
     private boolean applyTaskHome(View root) {
-        boolean cleaned = UiCleaner.cleanHome(root);
         Map<String, View.OnClickListener> actions = new LinkedHashMap<>();
         actions.put("doc-photo", deepLink("doc-photo", "function_doc_print",
                 "com.hannto.functioncore.fragment.DocumentFragment", "ll_photo_document"));
@@ -235,6 +255,7 @@ final class HookInstaller {
         actions.put("scan-id", parentLink("scan-id", "function_scan"));
         actions.put("my-device", activityLink("my-device", "ll_user_my_device"));
         boolean arranged = UiCleaner.arrangeTaskHome(root, actions);
+        boolean cleaned = arranged && UiCleaner.cleanHome(root);
         state.info("home-clean", "course-container-hidden=" + cleaned);
         return arranged;
     }
@@ -253,28 +274,12 @@ final class HookInstaller {
         state.guard("navigation-install", () -> {
             try {
                 Class<?> main = loader.loadClass(TargetProfile.MAIN);
-                Method created = main.getDeclaredMethod("onCreate", Bundle.class);
-                handles.add(module.hook(created).setExceptionMode(ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
-                            Object result = chain.proceed();
-                            Activity activity = (Activity) chain.getThisObject();
-                            activity.getWindow().getDecorView().post(() ->
-                                    state.guard("home-main-created", () -> {
-                                        state.verify(activity);
-                                        if (state.supported()) {
-                                            state.info("home-main-created", "task-dashboard="
-                                                    + applyTaskHome(activity));
-                                        }
-                                    }));
-                            return result;
-                        }));
                 Method selected = main.getDeclaredMethod(
                         "onCheckedChanged", RadioGroup.class, int.class);
                 handles.add(module.hook(selected).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     boolean[] redirected = {false};
                     RadioGroup group = (RadioGroup) chain.getArg(0);
-                    state.verify(group.getContext());
-                    if (state.supported()) state.guard("navigation-restore", () -> {
+                    state.guard("navigation-restore", () -> {
                         int study = group.getResources().getIdentifier("rb_main_study", "id", TargetProfile.PACKAGE);
                         int home = group.getResources().getIdentifier("rb_main_home", "id", TargetProfile.PACKAGE);
                         if (study != 0 && home != 0 && ((Integer) chain.getArg(1)) == study
@@ -290,9 +295,6 @@ final class HookInstaller {
                         group.post(() -> state.guard("home-selected", () -> {
                             Activity activity = UiCleaner.findActivity(group.getContext());
                             if (activity != null) {
-                                state.verify(activity);
-                            }
-                            if (activity != null && state.supported()) {
                                 state.info("home-selected", "task-dashboard="
                                         + applyTaskHome(activity));
                             }
@@ -306,8 +308,7 @@ final class HookInstaller {
     }
 
     private void cleanMain(Activity activity) {
-        state.verify(activity);
-        if (!state.supported() || !TargetProfile.MAIN.equals(activity.getClass().getName())) return;
+        if (!TargetProfile.MAIN.equals(activity.getClass().getName())) return;
         state.guard("navigation-ui", () -> state.once("navigation-ui",
                 "resource-tab-hidden=" + UiCleaner.cleanMain(activity)));
     }
@@ -320,8 +321,7 @@ final class HookInstaller {
                 handles.add(module.hook(created).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Object result = chain.proceed();
                     View root = (View) chain.getArg(0);
-                    state.verify(root.getContext());
-                    if (state.supported()) state.guard("user-center-ui", () ->
+                    state.guard("user-center-ui", () ->
                             state.once("user-center-ui", "membership-and-rating-hidden="
                                     + UiCleaner.cleanUserCenter(root)));
                     return result;
@@ -330,7 +330,7 @@ final class HookInstaller {
                 Method resume = user.getDeclaredMethod("onResume");
                 handles.add(module.hook(resume).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Object result = chain.proceed();
-                    if (state.supported()) state.guard("user-center-resume", () -> {
+                    state.guard("user-center-resume", () -> {
                         try { UiCleaner.cleanUserCenter((View) getView.invoke(chain.getThisObject())); }
                         catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
                     });

@@ -1,6 +1,8 @@
 # 小米打印界面精简（XmPrint）
 
-面向小米打印 `4.1.713 (458)` 的 LSPosed 模块，为手机和平板提供响应式任务首页、方向适配和界面精简；打印与扫描仍由小米打印官方功能完成。
+[![declauded](https://raw.githubusercontent.com/delip/declauded/main/declauded.svg)](https://github.com/delip/declauded)
+
+面向小米打印 的 LSPosed 模块，为手机和平板提供响应式任务首页、方向适配和界面精简；打印与扫描仍由小米打印官方功能完成。
 
 ## 功能
 
@@ -10,7 +12,7 @@
 - 精简首页课程/资源入口、用户中心与底部导航中的非必要内容。
 - 支持小米打印的单应用方向适配。
 - 提供模块总开关、LSPosed 连接状态和作用域状态页面。
-- 遇到非目标版本或页面结构不匹配时跳过界面 Hook，避免部分重排。
+- 根据首页资源和实际控件结构判断是否重排。返回首页时重新检查，单个功能页变更不影响其余页面的转发注册。
 
 ## 实机截图
 
@@ -24,7 +26,7 @@
 
 - Android 9.0 及以上（`minSdk 28`）。
 - 支持 libxposed API 102 的 LSPosed 环境。
-- 目标应用：小米打印 `4.1.713 (458)`，包名 `com.mi.print`。
+- 目标应用：小米打印，包名 `com.mi.print`。
 - 模块作用域仅为 `com.mi.print`。
 - LSPosed 所依赖的 Root 环境；模块本身不直接请求 Root 权限。
 
@@ -43,8 +45,9 @@
 | 项目 | 状态 |
 |---|---|
 | 小米打印 `4.1.713 (458)` | 支持并已在真实手机、平板验证首页与代表性官方路由 |
-| 其他小米打印版本 | 不支持；版本校验失败时模块不会安装界面 Hook |
-| 手机/平板响应式布局 | 已在当前真实设备的默认字体环境验证 |
+| 小米打印 `4.1.812 (470)` | 1.1.0 已在 PKX110 真机冷启动验证四分区与 13 个入口显示，未逐项验证业务流程 |
+| 其他小米打印版本 | 不限定版本号，各功能独立检查资源、控件或方法签名，不保证全部入口可用 |
+| 手机/平板响应式布局 | 历史版本已验证手机和平板，1.1.0 仅复测手机 |
 | 极端分屏、大字体和未测试 ROM | 未声明支持 |
 
 本模块只调整界面与入口组织，不提供打印协议、扫描协议或米家设备接入能力，也不改变打印机绑定和任务提交逻辑。
@@ -54,19 +57,19 @@
 需要 JDK 17 和 Android SDK：
 
 ```powershell
-.\gradlew.bat :app:lintRelease :app:assembleRelease --offline --console=plain
+.\gradlew.bat :app:lintRelease :app:assembleRelease --console=plain
 ```
 
 APK 输出到 `app/build/outputs/apk/release/app-release.apk`。仓库不包含签名密钥或本地 SDK 配置。
 
 ## 版本
 
-- `versionName`: `1.0.0`
-- `versionCode`: `1`
+- `versionName`: `1.1.0`
+- `versionCode`: `3`
 - applicationId: `io.github.duoxini.xmprint`
 
 更新内容见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可
 
-本仓库目前未声明开源许可证。源代码公开用于查看与审计，并不自动授予复制、修改或再分发许可。
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)，条款见 [上游原文](https://github.com/the-shop/mitnc/blob/main/LICENSE)。

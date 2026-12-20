@@ -18,7 +18,7 @@ import android.widget.RadioGroup;
 import android.widget.TextView;
 import java.util.Map;
 
-/** Small, version-specific UI cleanup helpers for com.mi.print 4.1.713. */
+/** Check host view structure before applying each UI change. */
 public final class UiCleaner {
     private static final String TARGET_PACKAGE = "com.mi.print";
 
